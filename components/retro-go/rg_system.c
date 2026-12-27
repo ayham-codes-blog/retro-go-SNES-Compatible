@@ -171,6 +171,11 @@ static void boot_menu_on_next_reset(void)
 // Defined further down (public API), declared here so the check above can use it
 bool rg_system_have_app(const char *app);
 
+// An app may append details to the crash box (weak: default adds nothing)
+__attribute__((weak)) void rg_app_crash_details(char *buffer, size_t size)
+{
+}
+
 static void update_memory_statistics(void)
 {
 #ifdef ESP_PLATFORM
@@ -508,6 +513,7 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
             if (rg_system_save_trace(RG_STORAGE_ROOT "/crash.log", 1))
                 strcat(message, "\nLog saved to SD Card.");
         }
+        rg_app_crash_details(message, sizeof(message));
         rg_display_clear(C_BLUE);
         rg_gui_alert("System Panic!", message);
         rg_system_exit();
