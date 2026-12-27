@@ -1,7 +1,16 @@
 #include "shared.h"
+#include "snes_dualcore.h"
+#include "uart_ctrl.h"
+
+#include <esp_rom_crc.h>
+#include <freertos/FreeRTOS.h>
+#include <esp_heap_caps.h>
 
 #include <snes9x.h>
+#include <driver/uart.h>
 #include <math.h>
+
+#include "../components/snes9x/src/render_core1.h"
 
 typedef struct
 {
@@ -80,17 +89,28 @@ static bool screenshot_handler(const char *filename, int width, int height)
 
 static bool save_state_handler(const char *filename)
 {
-    return S9xSaveState(filename);
+    bool was_running = snes_dualcore_pause();
+    bool ok = S9xSaveState(filename);
+    if (was_running)
+        snes_dualcore_resume();
+    return ok;
 }
 
 static bool load_state_handler(const char *filename)
 {
-    return S9xLoadState(filename);
+    bool was_running = snes_dualcore_pause();
+    bool ok = S9xLoadState(filename);
+    if (was_running)
+        snes_dualcore_resume();
+    return ok;
 }
 
 static bool reset_handler(bool hard)
 {
+    bool was_running = snes_dualcore_pause();
     S9xReset();
+    if (was_running)
+        snes_dualcore_resume();
     return true;
 }
 
@@ -278,6 +298,105 @@ static void options_handler(rg_gui_option_t *dest)
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
+/* ------------------------- UART benchmark commands ------------------------- */
+
+static void mix_audio(void)
+{
+    if (!apu_enabled)
+        return;
+#if APU_ON_CORE1
+    snes_dualcore_mix(lowpass_filter);
+#else
+    if (lowpass_filter)
+        S9xMixSamplesLowPass((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1, AUDIO_LOW_PASS_RANGE);
+    else
+        S9xMixSamples((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1);
+#endif
+}
+
+/* Frames as fast as possible: every frame rendered and mixed, no LCD and no audio
+ * output, so it measures emulation only. crc covers every picture. */
+static void bench(int frames, bool checksum)
+{
+    int64_t total = 0, worst = 0;
+    int slow = 0;
+    uint32_t crc = 0;
+
+    if (frames < 1)
+        frames = 1;
+
+    for (int i = 0; i < frames; i++)
+    {
+        IPPU.RenderThisFrame = true;
+        GFX.Screen = currentUpdate->data;
+        int64_t t = rg_system_timer();
+        S9xMainLoop();
+        mix_audio();
+        t = rg_system_timer() - t;
+        total += t;
+        if (t > worst)
+            worst = t;
+        if (t > app->frameTime)
+            slow++;
+
+        if (checksum)
+            for (int y = 0; y < SNES_HEIGHT; y++)
+                crc = esp_rom_crc32_le(crc, (const uint8_t *)GFX.Screen + y * SNES_WIDTH * 2, SNES_WIDTH * 2);
+
+        if ((i & 15) == 15)
+            rg_task_delay(1); // let the other tasks breathe (not timed)
+    }
+    printf("#OK bench frames %d avg_us %d worst_us %d over_budget %d crc %08lx\n", frames,
+           (int)(total / frames), (int)worst, slow, (unsigned long)crc);
+}
+
+static bool uart_command(const char *line)
+{
+    int n;
+
+    if (sscanf(line, "bench %d", &n) == 1)
+        bench(n, false);
+    else if (sscanf(line, "benchcrc %d", &n) == 1)
+        bench(n, true);
+    else if (!strncmp(line, "save ", 5))
+        printf(save_state_handler(line + 5) ? "#OK\n" : "#ERR save failed\n");
+    else if (!strncmp(line, "load ", 5))
+        printf(load_state_handler(line + 5) ? "#OK\n" : "#ERR load failed\n");
+    else if (!strcmp(line, "heap"))
+        printf("#OK heap internal %u psram %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    else if (sscanf(line, "baud %d", &n) == 1)
+    {
+        printf("#OK\n");
+        fflush(stdout);
+        uart_wait_tx_done(UART_NUM_0, pdMS_TO_TICKS(100));
+        uart_set_baudrate(UART_NUM_0, n);
+    }
+    else if (!strcmp(line, "prof start"))
+        printf(uart_ctrl_prof_start() ? "#OK\n" : "#ERR profiler failed\n");
+    else if (!strcmp(line, "prof stop"))
+    {
+        uart_ctrl_prof_stop_and_dump();
+        printf("#OK\n");
+    }
+#if RENDER_ON_CORE1
+    else if (!strcmp(line, "split"))
+    {
+        render_split_stats_t *st = &S9xRenderSplitStats;
+        printf("#OK split %lu single %lu taken_back %lu share %lu/256 min_us %lu\n", (unsigned long)st->batches,
+               (unsigned long)st->single, (unsigned long)st->taken_back, (unsigned long)st->share,
+               (unsigned long)st->min_us);
+        st->batches = st->single = st->taken_back = 0;
+    }
+#endif
+    else
+        return false;
+
+    return true;
+}
+
+static void emulation_loop(void *arg);
+
 void snes_main(void)
 {
     const rg_handlers_t handlers = {
@@ -352,12 +471,23 @@ void snes_main(void)
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
      app->frameskip = 2;
 
+    uart_ctrl_init();
+
+    snes_dualcore_run(&emulation_loop);
+}
+
+static void emulation_loop(void *arg)
+{
     bool menuCancelled = false;
     bool menuPressed = false;
     int skipFrames = 0;
 
+    snes_dualcore_resume(); // first start
+
     while (1)
     {
+        uart_ctrl_poll(&uart_command);
+
         uint32_t joystick = rg_input_read_gamepad();
 
         if (menuPressed && !(joystick & RG_KEY_MENU))
@@ -365,13 +495,17 @@ void snes_main(void)
             if (!menuCancelled)
             {
                 rg_task_delay(50);
+                snes_dualcore_pause();
                 rg_gui_game_menu();
+                snes_dualcore_resume();
             }
             menuCancelled = false;
         }
         else if (joystick & RG_KEY_OPTION)
         {
+            snes_dualcore_pause();
             rg_gui_options_menu();
+            snes_dualcore_resume();
         }
 
         menuPressed = joystick & RG_KEY_MENU;
@@ -396,16 +530,19 @@ void snes_main(void)
             rg_display_submit(currentUpdate, 0);
         }
 
-    #ifndef USE_BLARGG_APU
-        if (apu_enabled && lowpass_filter)
-            S9xMixSamplesLowPass((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1, AUDIO_LOW_PASS_RANGE);
-        else if (apu_enabled)
-            S9xMixSamples((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1);
+    #if APU_ON_CORE1
+        // mixed by the helper, one frame behind
+        int16_t *mixed = apu_enabled ? snes_dualcore_mix(lowpass_filter) : NULL;
+    #else
+        mix_audio();
     #endif
 
         rg_system_tick(rg_system_timer() - startTime);
 
-    #ifndef USE_BLARGG_APU
+    #if APU_ON_CORE1
+        if (mixed)
+            rg_audio_submit((void *)mixed, AUDIO_BUFFER_LENGTH);
+    #elif !defined(USE_BLARGG_APU)
         if (apu_enabled)
             rg_audio_submit(audioBuffer, AUDIO_BUFFER_LENGTH);
     #endif

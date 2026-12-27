@@ -1,9 +1,32 @@
 #include "shared.h"
 
+#include <esp_ota_ops.h>
+
+/* Booted from its own "snes9x" partition (no launcher in front of it): pick a ROM and
+ * run the SNES core. Does nothing when running from any other partition. */
+static void snes_standalone(rg_app_t *app)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running || strcmp(running->label, "snes9x") != 0)
+        return;
+
+    char *rom = rg_gui_file_picker("SNES", RG_BASE_PATH_ROMS "/snes", NULL, false, false);
+    if (!rom || !rom[0])
+        rg_system_switch_app("boot-menu", NULL, NULL, 0); // cancelled or no ROMs
+
+    app->configNs = "snes";
+    app->romPath = rom;
+    app->bootArgs = rom;
+    app->bootFlags = 0; // ignore flags left over from another emulator
+    app->saveSlot = 0;
+}
+
 
 void app_main(void)
 {
     rg_app_t *app = rg_system_init(AUDIO_SAMPLE_RATE, NULL, NULL);
+
+    snes_standalone(app);
 
     RG_LOGI("configNs=%s", app->configNs);
 
