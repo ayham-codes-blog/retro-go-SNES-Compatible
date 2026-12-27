@@ -583,7 +583,13 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x217d:
       case 0x217e:
       case 0x217f:
+#if APU_ON_CORE1
+         S9xAPUSync();
+#endif
          S9xAPUWritePort(Address, Byte);
+#if APU_ON_CORE1
+         S9xAPUPortWriteDone();
+#endif
          break;
       case 0x2180:
          REGISTER_2180(Byte);
@@ -825,6 +831,9 @@ uint8_t S9xGetPPU(uint16_t Address)
       case 0x217d:
       case 0x217e:
       case 0x217f:
+#if APU_ON_CORE1
+         S9xAPUSync();
+#endif
          return S9xAPUReadPort(Address);
       case 0x2180: /* Read WRAM */
          byte = Memory.RAM [PPU.WRAM++];
@@ -1651,7 +1660,7 @@ static void CommonPPUReset()
    IPPU.OBJChanged = true;
    IPPU.RenderThisFrame = true;
    IPPU.FrameCount = 0;
-   memset(IPPU.TileCached, 0, MAX_2BIT_TILES);
+   memset(IPPU.TileCached, 0, TILE_CACHE_SLOTS);
    IPPU.FirstVRAMRead = false;
    IPPU.Interlace = false;
    IPPU.DoubleWidthPixels = false;

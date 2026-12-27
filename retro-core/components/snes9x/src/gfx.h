@@ -13,6 +13,7 @@ void S9xDrawScanLine(uint8_t Line);
 void S9xEndScreenRefresh(void);
 void S9xSetupOBJ(void);
 void S9xUpdateScreen(void);
+void S9xRenderLines(uint32_t starty, uint32_t endy);
 void RenderLine(uint8_t line);
 
 bool S9xInitGFX(void);
@@ -109,7 +110,7 @@ typedef struct
    int16_t CentreY;
 } SLineMatrixData;
 
-extern SBG BG;
+extern SBG TBG;
 
 /* Could use BSWAP instruction on Intel port... */
 #define SWAP_DWORD(dword) dword = ((((dword) & 0x000000ff) << 24) \

@@ -11,22 +11,22 @@
     uint32_t TileAddr
 
 #define TILE_PREAMBLE_CODE() \
-    TileAddr = BG.TileAddress + ((Tile & 0x3ff) << BG.TileShift); \
+    TileAddr = TBG.TileAddress + ((Tile & 0x3ff) << TBG.TileShift); \
     if ((Tile & 0x1ff) >= 256) \
-       TileAddr += BG.NameSelect; \
+       TileAddr += TBG.NameSelect; \
     TileAddr &= 0xffff; \
-    pCache = &BG.Buffer[(TileNumber = (TileAddr >> BG.TileShift)) << 6]; \
-    if (BG.Buffered [TileNumber] != (0x10|BG.Depth)) \
+    pCache = &TBG.Buffer[(TileNumber = (TileAddr >> TBG.TileShift)) << 6]; \
+    if (__atomic_load_n(&TBG.Buffered [TileNumber], __ATOMIC_ACQUIRE) != (0x10|TBG.Depth)) \
     { \
-      BG.Buffered[TileAddr >> 4] = BG.Buffered[TileAddr >> 5] = BG.Buffered[TileAddr >> 6] = false; \
-      BG.Buffered[TileNumber] = ConvertTile (pCache, TileAddr); \
+      /* the release store makes the pixels visible before the flag to the other core */ \
+      __atomic_store_n(&TBG.Buffered[TileNumber], ConvertTile (pCache, TileAddr), __ATOMIC_RELEASE); \
     } \
-    if (BG.Buffered [TileNumber] == BLANK_TILE) \
+    if (__atomic_load_n(&TBG.Buffered [TileNumber], __ATOMIC_ACQUIRE) == BLANK_TILE) \
        return; \
-    if (BG.DirectColourMode) \
-       ScreenColors = &IPPU.DirectColors [((Tile >> 10) & BG.PaletteMask) << 8]; \
+    if (TBG.DirectColourMode) \
+       ScreenColors = &IPPU.DirectColors [((Tile >> 10) & TBG.PaletteMask) << 8]; \
     else \
-       ScreenColors = &IPPU.ScreenColors [(((Tile >> 10) & BG.PaletteMask) << BG.PaletteShift) + BG.StartPalette]
+       ScreenColors = &IPPU.ScreenColors [(((Tile >> 10) & TBG.PaletteMask) << TBG.PaletteShift) + TBG.StartPalette]
 
 #define RENDER_TILE(NORMAL, FLIPPED, N) \
     switch (Tile & (V_FLIP | H_FLIP)) \

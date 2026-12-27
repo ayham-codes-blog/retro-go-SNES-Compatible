@@ -2385,6 +2385,7 @@ static INLINE void CPUShutdown(void)
          CPU.WaitAddress = NULL;
 #ifndef USE_BLARGG_APU
          CPU.Cycles = CPU.NextEvent;
+#if !APU_ON_CORE1
          if (IAPU.APUExecuting)
          {
             ICPU.CPUExecuting = false;
@@ -2394,6 +2395,7 @@ static INLINE void CPUShutdown(void)
             } while (APU.Cycles < CPU.NextEvent);
             ICPU.CPUExecuting = true;
          }
+#endif
 #endif
       }
       else if (CPU.WaitCounter >= 2)
@@ -2425,6 +2427,7 @@ static INLINE void ForceShutdown(void)
    CPU.WaitAddress = NULL;
 #ifndef USE_BLARGG_APU
    CPU.Cycles = CPU.NextEvent;
+#if !APU_ON_CORE1
    if (IAPU.APUExecuting)
    {
       ICPU.CPUExecuting = false;
@@ -2434,6 +2437,7 @@ static INLINE void ForceShutdown(void)
       } while (APU.Cycles < CPU.NextEvent);
       ICPU.CPUExecuting = true;
    }
+#endif
 #endif
 #else
    SA1.Executing = false;
@@ -3778,6 +3782,7 @@ static void OpCB(void)
    {
       CPU.Cycles = CPU.NextEvent;
 #ifndef USE_BLARGG_APU
+#if !APU_ON_CORE1
       if (IAPU.APUExecuting)
       {
          ICPU.CPUExecuting = false;
@@ -3788,6 +3793,7 @@ static void OpCB(void)
          while (APU.Cycles < CPU.NextEvent);
          ICPU.CPUExecuting = true;
       }
+#endif
 #endif
    }
 #endif

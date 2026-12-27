@@ -67,10 +67,16 @@ void APUExecute(void);
 #define APU_EXECUTE1() \
 APUExecute();
 
+#if APU_ON_CORE1
+/* the SPC700 runs on the other core and follows the published CPU time (apu_core1.h) */
+#include "apu_core1.h"
+#define APU_EXECUTE() S9xAPUPublishCPUTime()
+#else
 #define APU_EXECUTE() \
 if (IAPU.APUExecuting) \
     while (APU.Cycles <= CPU.Cycles) \
       APUExecute();
+#endif
 
 #endif
 #endif

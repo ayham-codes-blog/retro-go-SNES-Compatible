@@ -63,12 +63,12 @@ void S9xMainLoop()
    } while(true);
 
    ICPU.Registers.PC = CPU.PC - CPU.PCBase;
-#ifndef USE_BLARGG_APU
-   IAPU.Registers.PC = IAPU.PC - IAPU.RAM;
+#if !defined(USE_BLARGG_APU) && !APU_ON_CORE1
+   IAPU.Registers.PC = IAPU.PC - IAPU.RAM;   /* S9xAPUCore1Detach() does it otherwise */
 #endif
 
    S9xPackStatus();
-#ifndef USE_BLARGG_APU
+#if !defined(USE_BLARGG_APU) && !APU_ON_CORE1
    S9xAPUPackStatus();
 #endif
    CPU.Flags &= ~SCAN_KEYS_FLAG;
@@ -104,7 +104,11 @@ void S9xDoHBlankProcessing()
          IPPU.HDMA = S9xDoHDMA(IPPU.HDMA);
       break;
    case HBLANK_END_EVENT:
-#ifndef USE_BLARGG_APU
+#if APU_ON_CORE1
+      /* keep the absolute CPU time continuous; the APU core rebases itself */
+      CPU.Cycles -= Settings.H_Max;
+      S9xCPULineBase += Settings.H_Max;
+#elif !defined(USE_BLARGG_APU)
       CPU.Cycles -= Settings.H_Max;
       if (IAPU.APUExecuting)
          APU.Cycles -= Settings.H_Max;
@@ -175,7 +179,7 @@ void S9xDoHBlankProcessing()
       }
       if (CPU.V_Counter >= FIRST_VISIBLE_LINE && CPU.V_Counter < PPU.ScreenHeight + FIRST_VISIBLE_LINE)
          RenderLine(CPU.V_Counter - FIRST_VISIBLE_LINE);
-#ifndef USE_BLARGG_APU
+#if !defined(USE_BLARGG_APU) && !APU_ON_CORE1   /* timers are clocked on the APU core otherwise */
       if (APU.TimerEnabled [2])
       {
          APU.Timer [2] += 4;

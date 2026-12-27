@@ -127,12 +127,16 @@ static void S9xAPUSetByte(uint8_t byte, uint32_t Address)
 #define OP1 IAPU.PC[1]
 #define OP2 IAPU.PC[2]
 
+#ifndef APU_ON_CORE1
+#define APU_ON_CORE1 0
+#endif
+
 #define APUShutdown() \
     if (Settings.Shutdown && (IAPU.PC == IAPU.WaitAddress1 || IAPU.PC == IAPU.WaitAddress2)) \
     { \
        if (IAPU.WaitCounter == 0) \
        { \
-          if (!ICPU.CPUExecuting) \
+          if (!APU_ON_CORE1 && !ICPU.CPUExecuting) \
              APU.Cycles = CPU.Cycles = CPU.NextEvent; \
           else \
              IAPU.APUExecuting = false; \

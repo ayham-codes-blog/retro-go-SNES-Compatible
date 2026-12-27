@@ -36,7 +36,7 @@ SDMA DMA[8];
 uint8_t* HDMAMemPointers [8];
 uint8_t* HDMABasePointers [8];
 
-SBG BG;
+SBG TBG;
 
 SGFX GFX;
 

@@ -378,6 +378,9 @@ void S9xDoDMA(uint8_t Channel)
       } while (count);
    }
 #ifndef USE_BLARGG_APU
+#if APU_ON_CORE1
+   S9xAPUSync();
+#endif
    IAPU.APUExecuting = Settings.APUEnabled;
    APU_EXECUTE();
 #endif
