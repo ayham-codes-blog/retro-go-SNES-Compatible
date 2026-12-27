@@ -1,0 +1,4 @@
+# Only for the app size check of idf.py build (the snes9x slot, 2 MB). NEVER flash it.
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x4000
+snes9x,     app,  ota_10,  0xAB0000, 0x200000
