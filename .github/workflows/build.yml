@@ -1,86 +1,54 @@
-name: Build Retro-Go ESP32-S3
-on: [workflow_dispatch]
-
-permissions:
-  contents: write
+name: Build SNES9x standalone
+on:
+  workflow_dispatch:
+    inputs:
+      apu_on_core1:
+        description: "SPC700 on the second core"
+        type: boolean
+        default: true
+      render_on_core1:
+        description: "Split rendering across both cores"
+        type: boolean
+        default: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.5.1
+    container: espressif/idf:v5.4
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      # One-time, safe to re-run: connects the USB keyboard driver to Retro-Go's input code.
-      # It saves the change back into your repo, so after the first run this step does nothing.
-      - name: Hook USB keyboard into rg_input.c
+      - name: Build
         shell: bash
+        env:
+          IDF_TARGET: esp32s3
+          APU: ${{ inputs.apu_on_core1 && '1' || '0' }}
+          RENDER: ${{ inputs.render_on_core1 && '1' || '0' }}
         run: |
           git config --global --add safe.directory "*"
-          python3 - <<'PY'
-          p = "components/retro-go/rg_input.c"
-          s = open(p, encoding="utf-8", newline="").read()
-          if "rg_usb_kbd_read" in s:
-              print("rg_input.c already hooked")
-          else:
-              def swap(s, anchor, extra, before=False):
-                  assert s.count(anchor) == 1, "anchor not found exactly once: " + anchor
-                  return s.replace(anchor, (extra + anchor) if before else (anchor + extra), 1)
-              s = swap(s, "#include <rom/ets_sys.h>",
-                  "\n#ifdef RG_ENABLE_USB_KEYBOARD\nvoid rg_usb_kbd_init(void);\nuint32_t rg_usb_kbd_read(void);\n#endif")
-              s = swap(s, "state |= psx_read_gamepad();",
-                  "\n#ifdef RG_ENABLE_USB_KEYBOARD\n    state |= rg_usb_kbd_read();\n#endif")
-              s = swap(s, 'RG_ASSERT(!input_task_running, "Input already initialized!");',
-                  "\n#ifdef RG_ENABLE_USB_KEYBOARD\n    rg_usb_kbd_init();\n#endif")
-              open(p, "w", encoding="utf-8", newline="").write(s)
-              print("rg_input.c hooked")
-          PY
-          git add components/retro-go/rg_input.c
-          if ! git diff --cached --quiet; then
-            git config user.name "github-actions"
-            git config user.email "actions@users.noreply.github.com"
-            git commit -m "Hook USB keyboard into rg_input.c"
-            git push || echo "Could not push (check Settings > Actions > Workflow permissions). Build continues."
+          . $IDF_PATH/export.sh
+          cd retro-core
+          rm -f sdkconfig
+          idf.py -DRG_PROJECT_APP=retro-core -DRG_BUILD_TARGET=RG_TARGET_ESP32_S3_DEVKIT \
+            -DRG_BUILD_RELEASE=0 -DAPU_ON_CORE1=$APU -DRENDER_ON_CORE1=$RENDER app
+          idf.py size-components
+
+      - name: Check it fits the snes9x slot (0x200000)
+        shell: bash
+        run: |
+          SIZE=$(stat -c%s retro-core/build/retro-core.bin)
+          echo "snes9x.bin = $SIZE bytes (slot 2097152, free $((2097152 - SIZE)))"
+          if [ "$SIZE" -gt 2097152 ]; then
+            echo "::error::image is larger than the snes9x partition - do NOT flash it"
+            exit 1
           fi
-
-      - name: Build IMG
-        shell: bash
-        run: |
-          set -o pipefail
-          . /opt/esp/idf/export.sh
-          python3 rg_tool.py build-img --target esp32-s3-devkit 2>&1 | tee build.log
-
-      # Compares every app with the slot size in your flashed partition table
-      - name: Slot check
-        if: always()
-        shell: bash
-        run: |
-          check() {
-            f="$1/build/$1.bin"; slot=$2
-            if [ -f "$f" ]; then
-              sz=$(stat -c%s "$f")
-              printf "%-12s bin=%8d slot=%8d free=%8d  %s\n" "$1" "$sz" "$slot" "$((slot - sz))" \
-                "$([ $sz -le $slot ] && echo OK || echo OVERFLOW)"
-            else
-              echo "$1: no bin built"
-            fi
-          }
-          echo "== fit in your CURRENT flashed slots =="
-          check launcher   1179648
-          check retro-core 1048576
-          check prboom-go   917504
-          check gwenesis   1048576
-          check fmsx        720896
-          echo "== USB keyboard code =="
-          grep -c "usb_host" build.log || true
+          cp retro-core/build/retro-core.bin snes9x.bin
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: retro-go-esp32s3-snes
+          name: snes9x
           path: |
-            *.img
-            */build/*.bin
-            build.log
+            snes9x.bin
+            retro-core/build/retro-core.elf
