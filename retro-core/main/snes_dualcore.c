@@ -11,7 +11,7 @@
 #if SNES_DUALCORE
 
 #define EMU_STACK     (12 * 1024)
-#define HELPER_STACK  (6 * 1024)
+#define HELPER_STACK  (8 * 1024)
 
 static volatile TaskHandle_t helper_handle;
 static volatile bool want_run;
@@ -26,6 +26,7 @@ static bool running;    /* emulation task's view */
 static int16_t mix_buffer[2][MIX_SAMPLES];
 static int mix_index;
 static int mix_pos;
+static int mix_total[2];
 static bool mix_lowpass;
 static volatile bool mix_pending;
 
@@ -33,7 +34,8 @@ static volatile bool mix_pending;
  * happen on this task, so they cannot race with the mixer. */
 static void mix_step(void)
 {
-    int count = MIX_SAMPLES - mix_pos;
+    int total = mix_total[mix_index];
+    int count = total - mix_pos;
     if (count > MIX_CHUNK)
         count = MIX_CHUNK;
 
@@ -44,7 +46,7 @@ static void mix_step(void)
         S9xMixSamples(out, count);
 
     mix_pos += count;
-    if (mix_pos >= MIX_SAMPLES)
+    if (mix_pos >= total)
         __atomic_store_n(&mix_pending, false, __ATOMIC_RELEASE);
 }
 
@@ -54,11 +56,13 @@ static void mix_wait(void)
         ;
 }
 
-int16_t *snes_dualcore_mix(bool lowpass)
+int16_t *snes_dualcore_mix(bool lowpass, size_t frames, size_t *ready)
 {
     mix_wait();
     int16_t *done = mix_buffer[mix_index];
+    *ready = mix_total[mix_index] / 2; /* 0 on the very first call */
     mix_index ^= 1;
+    mix_total[mix_index] = frames > AUDIO_BUFFER_LENGTH ? MIX_SAMPLES : (int)frames * 2;
     mix_pos = 0;
     mix_lowpass = lowpass;
     __atomic_store_n(&mix_pending, true, __ATOMIC_RELEASE);

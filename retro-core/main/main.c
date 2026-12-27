@@ -1,4 +1,6 @@
 #include "shared.h"
+#include "snes_diag.h"
+#include "snes_picker.h"
 
 #include <esp_ota_ops.h>
 
@@ -10,8 +12,8 @@ static void snes_standalone(rg_app_t *app)
     if (!running || strcmp(running->label, "snes9x") != 0)
         return;
 
-    char *rom = rg_gui_file_picker("SNES", RG_BASE_PATH_ROMS "/snes", NULL, false, false);
-    if (!rom || !rom[0])
+    char *rom = snes_pick_rom();
+    if (!rom)
         rg_system_switch_app("boot-menu", NULL, NULL, 0); // cancelled or no ROMs
 
     app->configNs = "snes";
@@ -19,6 +21,8 @@ static void snes_standalone(rg_app_t *app)
     app->bootArgs = rom;
     app->bootFlags = 0; // ignore flags left over from another emulator
     app->saveSlot = 0;
+
+    snes_diag_arm(rom);
 }
 
 

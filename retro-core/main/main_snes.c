@@ -1,4 +1,5 @@
 #include "shared.h"
+#include "snes_diag.h"
 #include "snes_dualcore.h"
 #include "uart_ctrl.h"
 
@@ -300,17 +301,35 @@ static void options_handler(rg_gui_option_t *dest)
 
 /* ------------------------- UART benchmark commands ------------------------- */
 
-static void mix_audio(void)
+/* samples for one emulated frame at the ROM's frame rate (533 or 534 NTSC, 640 PAL) */
+static size_t audio_frame_samples(void)
 {
+    static uint32_t rest;
+    uint32_t fps = Memory.ROMFramesPerSecond;
+    if (fps < 50)
+        fps = 60;
+    rest += AUDIO_SAMPLE_RATE;
+    size_t n = rest / fps;
+    rest %= fps;
+    return n;
+}
+
+/* Mixes one frame of audio and returns the block to submit (*count samples) */
+static void *mix_audio(size_t *count)
+{
+    *count = 0;
     if (!apu_enabled)
-        return;
+        return NULL;
+    size_t n = audio_frame_samples();
 #if APU_ON_CORE1
-    snes_dualcore_mix(lowpass_filter);
+    return snes_dualcore_mix(lowpass_filter, n, count); // the helper mixes, one frame behind
 #else
     if (lowpass_filter)
-        S9xMixSamplesLowPass((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1, AUDIO_LOW_PASS_RANGE);
+        S9xMixSamplesLowPass((void *)audioBuffer, n << 1, AUDIO_LOW_PASS_RANGE);
     else
-        S9xMixSamples((void *)audioBuffer, AUDIO_BUFFER_LENGTH << 1);
+        S9xMixSamples((void *)audioBuffer, n << 1);
+    *count = n;
+    return audioBuffer;
 #endif
 }
 
@@ -331,7 +350,8 @@ static void bench(int frames, bool checksum)
         GFX.Screen = currentUpdate->data;
         int64_t t = rg_system_timer();
         S9xMainLoop();
-        mix_audio();
+        size_t samples;
+        mix_audio(&samples);
         t = rg_system_timer() - t;
         total += t;
         if (t > worst)
@@ -411,11 +431,16 @@ void snes_main(void)
 
     apu_enabled = rg_settings_get_number(NS_APP, SETTING_APU_EMULATION, 1);
 
+    snes_diag_stage("screen buffer");
     updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, 0);
+    if (!updates[0])
+        snes_diag_fail("No memory: screen buffer", NULL, SNES_WIDTH * SNES_HEIGHT_EXTENDED * 2);
     updates[0]->height = SNES_HEIGHT;
     currentUpdate = updates[0];
 
     audioBuffer = (rg_audio_sample_t *)malloc(AUDIO_BUFFER_LENGTH * 4);
+    if (!audioBuffer)
+        snes_diag_fail("No memory: audio buffer", NULL, AUDIO_BUFFER_LENGTH * 4);
 
     update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 0));
 
@@ -430,32 +455,42 @@ void snes_main(void)
      Settings.DisableSoundEcho = true;
      Settings.InterpolatedSound = false;
 
+    snes_diag_stage("display buffers");
     if (!S9xInitDisplay())
-        RG_PANIC("Display init failed!");
+        snes_diag_fail("Display init failed", NULL, SNES_WIDTH * 2 * SNES_HEIGHT_EXTENDED);
 
+    snes_diag_stage("memory init (ROM buffer)");
     if (!S9xInitMemory())
-        RG_PANIC("Memory init failed!");
+        snes_diag_fail("Memory init failed", NULL, 0x80000 + 0x10200); // smallest ROM buffer tried
 
+    snes_diag_stage("APU init");
     if (!S9xInitAPU())
-        RG_PANIC("APU init failed!");
+        snes_diag_fail("APU init failed", NULL, 0x10000);
 
+    snes_diag_stage("sound init");
     if (!S9xInitSound(0, 0))
-        RG_PANIC("Sound init failed!");
+        snes_diag_fail("Sound init failed", NULL, 0);
 
+    snes_diag_stage("graphics init");
     if (!S9xInitGFX())
-        RG_PANIC("Graphics init failed!");
+        snes_diag_fail("Graphics init failed", NULL, 0);
 
     const char *filename = app->romPath;
+    size_t rom_size = rg_storage_stat(filename).size;
+
+    snes_diag_stage("reading ROM");
 
     if (rg_extension_match(filename, "zip"))
     {
         if (!rg_storage_unzip_file(filename, NULL, (void **)&Memory.ROM, &Memory.ROM_AllocSize, RG_FILE_USER_BUFFER))
-            RG_PANIC("ROM file unzipping failed!");
+            snes_diag_fail("Unzip failed (bytes = zip size)", app->romPath, rom_size);
         filename = NULL;
     }
 
     if (!LoadROM(filename))
-        RG_PANIC("ROM loading failed!");
+        snes_diag_fail("ROM loading failed", app->romPath, rom_size);
+
+    snes_diag_stage("ROM loaded");
 
 #ifdef USE_BLARGG_APU
     S9xSetSamplesAvailableCallback(S9xAudioCallback);
@@ -471,8 +506,10 @@ void snes_main(void)
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
      app->frameskip = 2;
 
+    snes_diag_stage("UART init");
     uart_ctrl_init();
 
+    snes_diag_stage("starting tasks");
     snes_dualcore_run(&emulation_loop);
 }
 
@@ -482,7 +519,9 @@ static void emulation_loop(void *arg)
     bool menuPressed = false;
     int skipFrames = 0;
 
+    snes_diag_stage("starting APU/helper");
     snes_dualcore_resume(); // first start
+    snes_diag_stage("first frame");
 
     while (1)
     {
@@ -523,6 +562,7 @@ static void emulation_loop(void *arg)
         GFX.Screen = currentUpdate->data;
 
         S9xMainLoop();
+        snes_diag_frame();
 
         if (drawFrame)
         {
@@ -530,22 +570,13 @@ static void emulation_loop(void *arg)
             rg_display_submit(currentUpdate, 0);
         }
 
-    #if APU_ON_CORE1
-        // mixed by the helper, one frame behind
-        int16_t *mixed = apu_enabled ? snes_dualcore_mix(lowpass_filter) : NULL;
-    #else
-        mix_audio();
-    #endif
+        size_t samples;
+        void *mixed = mix_audio(&samples);
 
         rg_system_tick(rg_system_timer() - startTime);
 
-    #if APU_ON_CORE1
-        if (mixed)
-            rg_audio_submit((void *)mixed, AUDIO_BUFFER_LENGTH);
-    #elif !defined(USE_BLARGG_APU)
-        if (apu_enabled)
-            rg_audio_submit(audioBuffer, AUDIO_BUFFER_LENGTH);
-    #endif
+        if (mixed && samples)
+            rg_audio_submit(mixed, samples);
 
         if (skipFrames == 0)
         {

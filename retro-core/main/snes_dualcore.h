@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define SNES_DUALCORE (APU_ON_CORE1 || RENDER_ON_CORE1)
@@ -16,6 +17,7 @@ bool snes_dualcore_pause(void);
 void snes_dualcore_resume(void);
 
 #if APU_ON_CORE1
-/* Returns the previously mixed frame and starts mixing the next one in the helper */
-int16_t *snes_dualcore_mix(bool lowpass);
+/* Returns the previously mixed frame (its length in *ready) and starts mixing the next
+ * one, frames samples long, in the helper */
+int16_t *snes_dualcore_mix(bool lowpass, size_t frames, size_t *ready);
 #endif
