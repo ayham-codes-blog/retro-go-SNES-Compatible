@@ -12,3 +12,8 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 # build-time size check against the 2 MB snes9x slot; this table is never flashed
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.snes.csv"
+
+# LoadROM and the menus run on the main task
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+# report a task stack overflow instead of corrupting memory
+CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
