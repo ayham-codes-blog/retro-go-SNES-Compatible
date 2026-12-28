@@ -10,8 +10,8 @@
 
 #if SNES_DUALCORE
 
-#define EMU_STACK     (12 * 1024)
-#define HELPER_STACK  (8 * 1024)
+#define EMU_STACK     (20 * 1024)
+#define HELPER_STACK  (12 * 1024)
 
 static volatile TaskHandle_t helper_handle;
 static volatile bool want_run;

@@ -226,14 +226,18 @@ static rg_gui_event_t menu_keymap_cb(rg_gui_option_t *option, rg_gui_event_t eve
     return RG_DIALOG_VOID;
 }
 
+/* Hi-res modes draw 512 pixels per line and interlace doubles the line count */
+#define RENDER_LINES (SNES_HEIGHT_EXTENDED * 2 + 2)
+#define RENDER_BYTES (SNES_WIDTH * 2 * RENDER_LINES)
+
 bool S9xInitDisplay(void)
 {
     GFX.Pitch = SNES_WIDTH * 2;
     GFX.ZPitch = SNES_WIDTH;
     GFX.Screen = currentUpdate->data;
-    GFX.SubScreen = malloc(GFX.Pitch * SNES_HEIGHT_EXTENDED);
-    GFX.ZBuffer = malloc(GFX.ZPitch * SNES_HEIGHT_EXTENDED);
-    GFX.SubZBuffer = malloc(GFX.ZPitch * SNES_HEIGHT_EXTENDED);
+    GFX.SubScreen = calloc(1, RENDER_BYTES);
+    GFX.ZBuffer = calloc(1, RENDER_BYTES);
+    GFX.SubZBuffer = calloc(1, RENDER_BYTES);
     return GFX.Screen && GFX.SubScreen && GFX.ZBuffer && GFX.SubZBuffer;
 }
 
@@ -432,9 +436,9 @@ void snes_main(void)
     apu_enabled = rg_settings_get_number(NS_APP, SETTING_APU_EMULATION, 1);
 
     snes_diag_stage("screen buffer");
-    updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, 0);
+    updates[0] = rg_surface_create(SNES_WIDTH, RENDER_LINES, RG_PIXEL_565_LE, 0);
     if (!updates[0])
-        snes_diag_fail("No memory: screen buffer", NULL, SNES_WIDTH * SNES_HEIGHT_EXTENDED * 2);
+        snes_diag_fail("No memory: screen buffer", NULL, RENDER_BYTES);
     updates[0]->height = SNES_HEIGHT;
     currentUpdate = updates[0];
 
@@ -457,7 +461,7 @@ void snes_main(void)
 
     snes_diag_stage("display buffers");
     if (!S9xInitDisplay())
-        snes_diag_fail("Display init failed", NULL, SNES_WIDTH * 2 * SNES_HEIGHT_EXTENDED);
+        snes_diag_fail("Display init failed", NULL, RENDER_BYTES);
 
     snes_diag_stage("memory init (ROM buffer)");
     if (!S9xInitMemory())
@@ -477,6 +481,18 @@ void snes_main(void)
 
     const char *filename = app->romPath;
     size_t rom_size = rg_storage_stat(filename).size;
+
+    /* Shrink the ROM buffer to what this file needs, leaving PSRAM for everything else */
+    bool zip = rg_extension_match(filename, "zip");
+    if (zip || rom_size <= 0x400000)
+    {
+        size_t room = (!zip && rom_size <= 0x200000) ? 0x200000 : 0x400000;
+        free(Memory.ROM);
+        Memory.ROM_AllocSize = room + 0x10200;
+        Memory.ROM = malloc(Memory.ROM_AllocSize);
+        if (!Memory.ROM)
+            snes_diag_fail("No memory: ROM buffer", filename, Memory.ROM_AllocSize);
+    }
 
     snes_diag_stage("reading ROM");
 

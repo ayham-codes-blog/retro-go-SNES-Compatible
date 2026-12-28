@@ -8,7 +8,6 @@
 
 #define ROOT            RG_BASE_PATH_ROMS "/snes"
 #define ROM_EXTENSIONS  "smc sfc swc fig zip"
-#define SETTING_DIR     "SnesDir"
 #define MAX_ENTRIES     1500
 #define ARG_PARENT      (-2)
 
@@ -80,11 +79,6 @@ char *snes_pick_rom(void)
     char dir[RG_PATH_MAX] = ROOT;
     char path[RG_PATH_MAX];
 
-    char *saved = rg_settings_get_string(NS_GLOBAL, SETTING_DIR, ROOT);
-    if (saved && strncmp(saved, ROOT, strlen(ROOT)) == 0 && rg_storage_stat(saved).is_dir)
-        strlcpy(dir, saved, sizeof(dir));
-    free(saved);
-
     for (;;)
     {
         list_t list = {0};
@@ -137,8 +131,6 @@ char *snes_pick_rom(void)
             strlcpy(dir, path, sizeof(dir));
         else if (path[0])
         {
-            rg_settings_set_string(NS_GLOBAL, SETTING_DIR, dir);
-            rg_settings_commit();
             return strdup(path);
         }
         else if (at_root)
