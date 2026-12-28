@@ -516,6 +516,9 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
         rg_app_crash_details(message, sizeof(message));
         rg_display_clear(C_BLUE);
         rg_gui_alert("System Panic!", message);
+        // Without a "launcher" partition rg_system_exit() would panic again, forever
+        if (rg_system_have_app("boot-menu"))
+            rg_system_switch_app("boot-menu", NULL, NULL, 0);
         rg_system_exit();
     }
     memset(&panicTrace, 0, sizeof(panicTrace));
