@@ -102,7 +102,8 @@ static bool driver_init(int device, int sample_rate)
 
 static bool driver_set_sample_rates(int sampleRate)
 {
-    return i2s_set_sample_rates(I2S_NUM_0, sampleRate) == ESP_OK;
+    // The clock divider cannot go much below this (reached at low speed settings)
+    return i2s_set_sample_rates(I2S_NUM_0, RG_MAX(sampleRate, 2500)) == ESP_OK;
 }
 
 static bool driver_deinit(void)
