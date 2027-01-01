@@ -1,4 +1,4 @@
 # Only for the app size check of idf.py build. NEVER flash it.
 # Name,     Type, SubType, Offset,   Size
 nvs,        data, nvs,     0x9000,   0x4000
-retro-core, app,  ota_1,   0x130000, 0x200000
+retro-core, app,  ota_1,   0x130000, 0x110000
