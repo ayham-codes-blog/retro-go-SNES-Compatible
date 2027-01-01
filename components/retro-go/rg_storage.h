@@ -1,5 +1,8 @@
 #pragma once
 
+#include <stdio.h>
+size_t rg_storage_fread(void *buffer, size_t length, FILE *fp);
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

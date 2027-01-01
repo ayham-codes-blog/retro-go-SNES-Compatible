@@ -139,6 +139,7 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map);
 
 int rg_gui_savestate_menu(const char *title, const char *rom_path);
 void rg_gui_options_menu(void);
+rg_gui_event_t rg_gui_frameskip_cb(rg_gui_option_t *option, rg_gui_event_t event);
 void rg_gui_game_menu(void);
 void rg_gui_about_menu(void);
 void rg_gui_debug_menu(void);

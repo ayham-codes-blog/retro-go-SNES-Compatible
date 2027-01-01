@@ -1587,14 +1587,40 @@ static rg_gui_event_t overclock_cb(rg_gui_option_t *option, rg_gui_event_t event
     return RG_DIALOG_VOID;
 }
 
+static rg_gui_event_t debug_hud_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
+        rg_system_set_debug_hud(!rg_system_get_debug_hud());
+    strcpy(option->value, rg_system_get_debug_hud() ? _("On") : _("Off"));
+    return RG_DIALOG_VOID;
+}
+
 static rg_gui_event_t speedup_update_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    int pct = (int)(rg_system_get_app_speed() * 20.f + 0.5f) * 5;
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
+    {
+        pct += (event == RG_DIALOG_NEXT) ? 5 : -5;
+        pct = RG_MIN(250, RG_MAX(10, pct));
+        rg_system_set_app_speed(pct / 100.f);
+        pct = (int)(rg_system_get_app_speed() * 100.f + 0.5f);
+    }
+    sprintf(option->value, "%d.%02dx", pct / 100, pct % 100);
+    return RG_DIALOG_VOID;
+}
+
+rg_gui_event_t rg_gui_frameskip_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
     {
-        float change = (event == RG_DIALOG_NEXT) ? 0.05f : -0.05f;
-        rg_system_set_app_speed(rg_system_get_app_speed() + change);
+        int v = rg_frameskip_user + (event == RG_DIALOG_NEXT ? 1 : -1);
+        rg_frameskip_user = v > RG_FRAMESKIP_MAX ? -1 : v < -1 ? RG_FRAMESKIP_MAX : v;
+        rg_settings_set_number(NS_APP, "frameskip", rg_frameskip_user);
     }
-    sprintf(option->value, "%.2fx", rg_system_get_app_speed());
+    if (rg_frameskip_user < 0)
+        strcpy(option->value, _("Auto"));
+    else
+        sprintf(option->value, "%d", rg_frameskip_user);
     return RG_DIALOG_VOID;
 }
 
@@ -2043,6 +2069,7 @@ void rg_gui_options_menu(void)
         {0, _("Filter"),        "-", RG_DIALOG_FLAG_NORMAL, &filter_update_cb},
         {0, _("Border"),        "-", RG_DIALOG_FLAG_NORMAL, &border_update_cb},
         {0, _("Speed"),         "-", RG_DIALOG_FLAG_NORMAL, &speedup_update_cb},
+        {0, _("Debug HUD"),     "-", RG_DIALOG_FLAG_NORMAL, &debug_hud_cb},
         // {0, _("Misc options"),  NULL, RG_DIALOG_FLAG_NORMAL, &misc_options_cb},
         #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3 // && !RG_BUILD_RELEASE
         {0, _("Overclock"),     "-", RG_DIALOG_FLAG_NORMAL, &overclock_cb},
