@@ -1,17 +1,13 @@
-#include "shared.h"
-#include "snes_diag.h"
-#include "snes_dualcore.h"
-#include "uart_ctrl.h"
-
-#include <esp_rom_crc.h>
-#include <freertos/FreeRTOS.h>
+#include <inttypes.h>
 #include <esp_heap_caps.h>
+#define PSMALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#include "shared.h"
 
 #include <snes9x.h>
-#include <driver/uart.h>
 #include <math.h>
-
-#include "../components/snes9x/src/render_core1.h"
+#if SNES_PROF
+#include "../components/snes9x/src/snes_prof.h"
+#endif
 
 typedef struct
 {
@@ -24,6 +20,8 @@ typedef struct
 } keymap_t;
 
 static const keymap_t KEYMAPS[] = {
+	// esp32-emu-turbo has all twelve SNES buttons: map them 1:1 (default).
+	// The Odroid-style Type A/B/C presets below stay selectable.
 	{"PS1 / Full", {
 		{SNES_A_MASK, RG_KEY_A, 0},
 		{SNES_B_MASK, RG_KEY_B, 0},
@@ -38,6 +36,34 @@ static const keymap_t KEYMAPS[] = {
 		{SNES_LEFT_MASK, RG_KEY_LEFT, 0},
 		{SNES_RIGHT_MASK, RG_KEY_RIGHT, 0},
 	}},
+	{"PS1 Swapped", {
+		{SNES_A_MASK, RG_KEY_B, 0},
+		{SNES_B_MASK, RG_KEY_A, 0},
+		{SNES_X_MASK, RG_KEY_Y, 0},
+		{SNES_Y_MASK, RG_KEY_X, 0},
+		{SNES_TL_MASK, RG_KEY_L, 0},
+		{SNES_TR_MASK, RG_KEY_R, 0},
+		{SNES_START_MASK, RG_KEY_START, 0},
+		{SNES_SELECT_MASK, RG_KEY_SELECT, 0},
+		{SNES_UP_MASK, RG_KEY_UP, 0},
+		{SNES_DOWN_MASK, RG_KEY_DOWN, 0},
+		{SNES_LEFT_MASK, RG_KEY_LEFT, 0},
+		{SNES_RIGHT_MASK, RG_KEY_RIGHT, 0},
+	}},
+	{"Type A", {
+		{SNES_A_MASK, RG_KEY_A, 0},
+		{SNES_B_MASK, RG_KEY_B, 0},
+		{SNES_X_MASK, RG_KEY_START, 0},
+		{SNES_Y_MASK, RG_KEY_SELECT, 0},
+		{SNES_TL_MASK, RG_KEY_B, RG_KEY_MENU},
+		{SNES_TR_MASK, RG_KEY_A, RG_KEY_MENU},
+		{SNES_START_MASK, RG_KEY_START, RG_KEY_MENU},
+		{SNES_SELECT_MASK, RG_KEY_SELECT, RG_KEY_MENU},
+		{SNES_UP_MASK, RG_KEY_UP, 0},
+		{SNES_DOWN_MASK, RG_KEY_DOWN, 0},
+		{SNES_LEFT_MASK, RG_KEY_LEFT, 0},
+		{SNES_RIGHT_MASK, RG_KEY_RIGHT, 0},
+	}},
 	{"Type B", {
 		{SNES_A_MASK, RG_KEY_START, 0},
 		{SNES_B_MASK, RG_KEY_A, 0},
@@ -47,6 +73,20 @@ static const keymap_t KEYMAPS[] = {
 		{SNES_TR_MASK, RG_KEY_A, RG_KEY_MENU},
 		{SNES_START_MASK, RG_KEY_START, RG_KEY_MENU},
 		{SNES_SELECT_MASK, RG_KEY_SELECT, RG_KEY_MENU},
+		{SNES_UP_MASK, RG_KEY_UP, 0},
+		{SNES_DOWN_MASK, RG_KEY_DOWN, 0},
+		{SNES_LEFT_MASK, RG_KEY_LEFT, 0},
+		{SNES_RIGHT_MASK, RG_KEY_RIGHT, 0},
+	}},
+	{"Type C", {
+		{SNES_A_MASK, RG_KEY_A, 0},
+		{SNES_B_MASK, RG_KEY_B, 0},
+		{SNES_X_MASK, 0, 0},
+		{SNES_Y_MASK, 0, 0},
+		{SNES_TL_MASK, 0, 0},
+		{SNES_TR_MASK, 0, 0},
+		{SNES_START_MASK, RG_KEY_START, 0},
+		{SNES_SELECT_MASK, RG_KEY_SELECT, 0},
 		{SNES_UP_MASK, RG_KEY_UP, 0},
 		{SNES_DOWN_MASK, RG_KEY_DOWN, 0},
 		{SNES_LEFT_MASK, RG_KEY_LEFT, 0},
@@ -69,18 +109,38 @@ static rg_audio_sample_t *audioBuffer;
 
 static bool apu_enabled = true;
 static bool lowpass_filter = false;
+static bool transparency = true;
 
 static int keymap_id = 0;
 static keymap_t keymap;
 
 static const char *SETTING_KEYMAP = "keymap";
 static const char *SETTING_APU_EMULATION = "apu";
+static const char *SETTING_TRANSPARENCY = "transp";
 // --- MAIN
+
+#define CUSTOM_ID ((int)KEYMAPS_COUNT)
+#define PROFILES (CUSTOM_ID + 1)
+static const uint32_t PAD_KEYS[] = {0, RG_KEY_A, RG_KEY_B, RG_KEY_X, RG_KEY_Y, RG_KEY_L, RG_KEY_R, RG_KEY_START, RG_KEY_SELECT};
+static const char *PAD_NAMES[] = {"None", "Circle", "Cross", "Triangle", "Square", "L1", "R1", "Start", "Select"};
+static keymap_t custom;
 
 static void update_keymap(int id)
 {
-    keymap_id = id % KEYMAPS_COUNT;
-    keymap = KEYMAPS[keymap_id];
+    keymap_id = (id >= 0 && id < PROFILES) ? id : 0;
+    keymap = keymap_id == CUSTOM_ID ? custom : KEYMAPS[keymap_id];
+}
+
+static void load_custom(void)
+{
+    custom = KEYMAPS[0];
+    strcpy(custom.name, "Custom");
+    for (int i = 0; i < 8; ++i)
+    {
+        char key[12];
+        sprintf(key, "custom%d", i);
+        custom.keys[i].local_mask = rg_settings_get_number(NS_APP, key, custom.keys[i].local_mask);
+    }
 }
 
 static bool screenshot_handler(const char *filename, int width, int height)
@@ -90,28 +150,17 @@ static bool screenshot_handler(const char *filename, int width, int height)
 
 static bool save_state_handler(const char *filename)
 {
-    bool was_running = snes_dualcore_pause();
-    bool ok = S9xSaveState(filename);
-    if (was_running)
-        snes_dualcore_resume();
-    return ok;
+    return S9xSaveState(filename);
 }
 
 static bool load_state_handler(const char *filename)
 {
-    bool was_running = snes_dualcore_pause();
-    bool ok = S9xLoadState(filename);
-    if (was_running)
-        snes_dualcore_resume();
-    return ok;
+    return S9xLoadState(filename);
 }
 
 static bool reset_handler(bool hard)
 {
-    bool was_running = snes_dualcore_pause();
     S9xReset();
-    if (was_running)
-        snes_dualcore_resume();
     return true;
 }
 
@@ -146,49 +195,62 @@ static rg_gui_event_t lowpass_filter_cb(rg_gui_option_t *option, rg_gui_event_t 
     return RG_DIALOG_VOID;
 }
 
-static rg_gui_event_t change_keymap_cb(rg_gui_option_t *option, rg_gui_event_t event)
+static rg_gui_event_t transparency_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
     {
-        if (event == RG_DIALOG_PREV && --keymap_id < 0)
-            keymap_id = KEYMAPS_COUNT - 1;
-        if (event == RG_DIALOG_NEXT && ++keymap_id > KEYMAPS_COUNT - 1)
-            keymap_id = 0;
-        update_keymap(keymap_id);
+        transparency = !transparency;
+        Settings.NoTransparency = !transparency;
+        rg_settings_set_number(NS_APP, SETTING_TRANSPARENCY, transparency);
+    }
+
+    strcpy(option->value, transparency ? _("On") : _("Off"));
+
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t change_keymap_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    int row = option->arg;
+    int dir = event == RG_DIALOG_PREV ? -1 : event == RG_DIALOG_NEXT ? 1 : 0;
+
+    if (dir && row == -1)
+    {
+        update_keymap((keymap_id + dir + PROFILES) % PROFILES);
+        rg_settings_set_number(NS_APP, SETTING_KEYMAP, keymap_id);
+        return RG_DIALOG_REDRAW;
+    }
+    if (dir && row >= 0)
+    {
+        int count = RG_COUNT(PAD_KEYS), cur = 0;
+        for (int i = 0; i < count; ++i)
+            if (PAD_KEYS[i] == keymap.keys[row].local_mask)
+                cur = i;
+        custom = keymap; // editing a preset forks it into Custom
+        strcpy(custom.name, "Custom");
+        custom.keys[row].local_mask = PAD_KEYS[(cur + dir + count) % count];
+        custom.keys[row].mod_mask = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            char key[12];
+            sprintf(key, "custom%d", i);
+            rg_settings_set_number(NS_APP, key, custom.keys[i].local_mask);
+        }
+        update_keymap(CUSTOM_ID);
         rg_settings_set_number(NS_APP, SETTING_KEYMAP, keymap_id);
         return RG_DIALOG_REDRAW;
     }
 
-    if (event == RG_DIALOG_ENTER)
+    if (row == -1)
+        sprintf(option->value, "< %s >", keymap.name);
+    else
     {
-        return RG_DIALOG_CANCEL;
+        const char *name = "?";
+        for (int i = 0; i < RG_COUNT(PAD_KEYS); ++i)
+            if (PAD_KEYS[i] == keymap.keys[row].local_mask)
+                name = PAD_NAMES[i];
+        sprintf(option->value, "%s%s", keymap.keys[row].mod_mask ? "Menu+" : "", name);
     }
-
-    if (option->arg == -1)
-    {
-        strcat(strcat(strcpy(option->value, "< "), keymap.name), " >");
-    }
-    else if (option->arg >= 0)
-    {
-        int local_button = keymap.keys[option->arg].local_mask;
-        int mod_button = keymap.keys[option->arg].mod_mask;
-        int snes9x_button = log2(keymap.keys[option->arg].snes9x_mask); // convert bitmask to bit number
-
-        if (snes9x_button < 4 || (local_button & (RG_KEY_UP|RG_KEY_DOWN|RG_KEY_LEFT|RG_KEY_RIGHT)))
-        {
-            option->flags = RG_DIALOG_FLAG_HIDDEN;
-            return RG_DIALOG_VOID;
-        }
-
-        if (keymap.keys[option->arg].mod_mask)
-            sprintf(option->value, "%s + %s", rg_input_get_key_name(mod_button), rg_input_get_key_name(local_button));
-        else
-            sprintf(option->value, "%s", rg_input_get_key_name(local_button));
-
-        option->label = SNES_BUTTONS[snes9x_button];
-        option->flags = RG_DIALOG_FLAG_NORMAL;
-    }
-
     return RG_DIALOG_VOID;
 }
 
@@ -198,27 +260,19 @@ static rg_gui_event_t menu_keymap_cb(rg_gui_option_t *option, rg_gui_event_t eve
     {
         const rg_gui_option_t options[] = {
             {-1, _("Profile"), "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
-            {-2, "", NULL, RG_DIALOG_FLAG_MESSAGE, NULL},
-            {-3, "snes9x  ", "handheld", RG_DIALOG_FLAG_MESSAGE, NULL},
-            {0, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {1, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {2, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {3, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {4, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {5, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {6, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {7, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {8, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {9, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {10, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {11, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {12, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {13, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {14, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
-            {15, "-", "-", RG_DIALOG_FLAG_HIDDEN, &change_keymap_cb},
+            {-3, "snes9x", "handheld", RG_DIALOG_FLAG_MESSAGE, NULL},
+            {0, "A", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {1, "B", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {2, "X", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {3, "Y", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {4, "L", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {5, "R", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {6, "Start", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
+            {7, "Select", "-", RG_DIALOG_FLAG_NORMAL, &change_keymap_cb},
             RG_DIALOG_END,
         };
         rg_gui_dialog(option->label, options, 0);
+        rg_settings_commit();
         return RG_DIALOG_REDRAW;
     }
 
@@ -226,18 +280,18 @@ static rg_gui_event_t menu_keymap_cb(rg_gui_option_t *option, rg_gui_event_t eve
     return RG_DIALOG_VOID;
 }
 
-/* Hi-res modes draw 512 pixels per line and interlace doubles the line count */
-#define RENDER_LINES (SNES_HEIGHT_EXTENDED * 2 + 2)
-#define RENDER_BYTES (SNES_WIDTH * 2 * RENDER_LINES)
-
 bool S9xInitDisplay(void)
 {
     GFX.Pitch = SNES_WIDTH * 2;
     GFX.ZPitch = SNES_WIDTH;
     GFX.Screen = currentUpdate->data;
-    GFX.SubScreen = calloc(1, RENDER_BYTES);
-    GFX.ZBuffer = calloc(1, RENDER_BYTES);
-    GFX.SubZBuffer = calloc(1, RENDER_BYTES);
+    GFX.SubScreen = PSMALLOC(GFX.Pitch * SNES_HEIGHT_EXTENDED);
+    // The z-buffers see a read-modify-write per drawn pixel (tile.c
+    // WRITE_4PIXELS16*); at 61 KB each they were landing in PSRAM through
+    // CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=32768. Ask for internal SRAM;
+    // rg_alloc falls back to PSRAM (with a log warning) if it does not fit.
+    GFX.ZBuffer = rg_alloc(GFX.ZPitch * SNES_HEIGHT_EXTENDED, MEM_FAST);
+    GFX.SubZBuffer = PSMALLOC(GFX.ZPitch * SNES_HEIGHT_EXTENDED); // 2nd one does not fit next to the cache upgrade (117 KB free, 56 KB largest block)
     return GFX.Screen && GFX.SubScreen && GFX.ZBuffer && GFX.SubZBuffer;
 }
 
@@ -297,129 +351,22 @@ static void S9xAudioCallback(void)
 
 static void options_handler(rg_gui_option_t *dest)
 {
+    *dest++ = (rg_gui_option_t){0, _("Frame skip"), "-", RG_DIALOG_FLAG_NORMAL, &rg_gui_frameskip_cb};
     *dest++ = (rg_gui_option_t){0, _("Audio enable"), "-", RG_DIALOG_FLAG_NORMAL, &apu_toggle_cb};
     *dest++ = (rg_gui_option_t){0, _("Audio filter"), "-", RG_DIALOG_FLAG_NORMAL, &lowpass_filter_cb};
+    *dest++ = (rg_gui_option_t){0, _("Transparency"), "-", RG_DIALOG_FLAG_NORMAL, &transparency_cb};
     *dest++ = (rg_gui_option_t){0, _("Controls"),     "-", RG_DIALOG_FLAG_NORMAL, &menu_keymap_cb};
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
-/* ------------------------- UART benchmark commands ------------------------- */
-
-/* samples for one emulated frame at the ROM's frame rate (533 or 534 NTSC, 640 PAL) */
-static size_t audio_frame_samples(void)
+void snes_settings_load(void)
 {
-    static uint32_t rest;
-    uint32_t fps = Memory.ROMFramesPerSecond;
-    if (fps < 50)
-        fps = 60;
-    rest += AUDIO_SAMPLE_RATE;
-    size_t n = rest / fps;
-    rest %= fps;
-    return n;
+    apu_enabled = rg_settings_get_number(NS_APP, SETTING_APU_EMULATION, 1);
+    transparency = rg_settings_get_number(NS_APP, SETTING_TRANSPARENCY, 1);
+    rg_frameskip_user = rg_settings_get_number(NS_APP, "frameskip", -1);
+    load_custom();
+    update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 0));
 }
-
-/* Mixes one frame of audio and returns the block to submit (*count samples) */
-static void *mix_audio(size_t *count)
-{
-    *count = 0;
-    if (!apu_enabled)
-        return NULL;
-    size_t n = audio_frame_samples();
-#if APU_ON_CORE1
-    return snes_dualcore_mix(lowpass_filter, n, count); // the helper mixes, one frame behind
-#else
-    if (lowpass_filter)
-        S9xMixSamplesLowPass((void *)audioBuffer, n << 1, AUDIO_LOW_PASS_RANGE);
-    else
-        S9xMixSamples((void *)audioBuffer, n << 1);
-    *count = n;
-    return audioBuffer;
-#endif
-}
-
-/* Frames as fast as possible: every frame rendered and mixed, no LCD and no audio
- * output, so it measures emulation only. crc covers every picture. */
-static void bench(int frames, bool checksum)
-{
-    int64_t total = 0, worst = 0;
-    int slow = 0;
-    uint32_t crc = 0;
-
-    if (frames < 1)
-        frames = 1;
-
-    for (int i = 0; i < frames; i++)
-    {
-        IPPU.RenderThisFrame = true;
-        GFX.Screen = currentUpdate->data;
-        int64_t t = rg_system_timer();
-        S9xMainLoop();
-        size_t samples;
-        mix_audio(&samples);
-        t = rg_system_timer() - t;
-        total += t;
-        if (t > worst)
-            worst = t;
-        if (t > app->frameTime)
-            slow++;
-
-        if (checksum)
-            for (int y = 0; y < SNES_HEIGHT; y++)
-                crc = esp_rom_crc32_le(crc, (const uint8_t *)GFX.Screen + y * SNES_WIDTH * 2, SNES_WIDTH * 2);
-
-        if ((i & 15) == 15)
-            rg_task_delay(1); // let the other tasks breathe (not timed)
-    }
-    printf("#OK bench frames %d avg_us %d worst_us %d over_budget %d crc %08lx\n", frames,
-           (int)(total / frames), (int)worst, slow, (unsigned long)crc);
-}
-
-static bool uart_command(const char *line)
-{
-    int n;
-
-    if (sscanf(line, "bench %d", &n) == 1)
-        bench(n, false);
-    else if (sscanf(line, "benchcrc %d", &n) == 1)
-        bench(n, true);
-    else if (!strncmp(line, "save ", 5))
-        printf(save_state_handler(line + 5) ? "#OK\n" : "#ERR save failed\n");
-    else if (!strncmp(line, "load ", 5))
-        printf(load_state_handler(line + 5) ? "#OK\n" : "#ERR load failed\n");
-    else if (!strcmp(line, "heap"))
-        printf("#OK heap internal %u psram %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-    else if (sscanf(line, "baud %d", &n) == 1)
-    {
-        printf("#OK\n");
-        fflush(stdout);
-        uart_wait_tx_done(UART_NUM_0, pdMS_TO_TICKS(100));
-        uart_set_baudrate(UART_NUM_0, n);
-    }
-    else if (!strcmp(line, "prof start"))
-        printf(uart_ctrl_prof_start() ? "#OK\n" : "#ERR profiler failed\n");
-    else if (!strcmp(line, "prof stop"))
-    {
-        uart_ctrl_prof_stop_and_dump();
-        printf("#OK\n");
-    }
-#if RENDER_ON_CORE1
-    else if (!strcmp(line, "split"))
-    {
-        render_split_stats_t *st = &S9xRenderSplitStats;
-        printf("#OK split %lu single %lu taken_back %lu share %lu/256 min_us %lu\n", (unsigned long)st->batches,
-               (unsigned long)st->single, (unsigned long)st->taken_back, (unsigned long)st->share,
-               (unsigned long)st->min_us);
-        st->batches = st->single = st->taken_back = 0;
-    }
-#endif
-    else
-        return false;
-
-    return true;
-}
-
-static void emulation_loop(void *arg);
 
 void snes_main(void)
 {
@@ -433,80 +380,55 @@ void snes_main(void)
     };
     app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
 
-    apu_enabled = rg_settings_get_number(NS_APP, SETTING_APU_EMULATION, 1);
+    snes_settings_load();
 
-    snes_diag_stage("screen buffer");
-    updates[0] = rg_surface_create(SNES_WIDTH, RENDER_LINES, RG_PIXEL_565_LE, 0);
-    if (!updates[0])
-        snes_diag_fail("No memory: screen buffer", NULL, RENDER_BYTES);
+    updates[0] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, 0);
     updates[0]->height = SNES_HEIGHT;
     currentUpdate = updates[0];
 
     audioBuffer = (rg_audio_sample_t *)malloc(AUDIO_BUFFER_LENGTH * 4);
-    if (!audioBuffer)
-        snes_diag_fail("No memory: audio buffer", NULL, AUDIO_BUFFER_LENGTH * 4);
 
-    update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 0));
+    Settings.CyclesPercentage = 100;
+    Settings.H_Max = SNES_CYCLES_PER_SCANLINE;
+    Settings.FrameTimePAL = 20000;
+    Settings.FrameTimeNTSC = 16667;
+    Settings.ControllerOption = SNES_JOYPAD;
+    Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
+    Settings.SoundPlaybackRate = AUDIO_SAMPLE_RATE;
+    Settings.SoundInputRate = AUDIO_SAMPLE_RATE;
+    Settings.DisableSoundEcho = false;
+    Settings.InterpolatedSound = true;
+    Settings.NoTransparency = !transparency;
 
-     Settings.CyclesPercentage = 100;
-     Settings.H_Max = SNES_CYCLES_PER_SCANLINE;
-     Settings.FrameTimePAL = 20000;
-     Settings.FrameTimeNTSC = 16667;
-     Settings.ControllerOption = SNES_JOYPAD;
-     Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
-     Settings.SoundPlaybackRate = AUDIO_SAMPLE_RATE;
-     Settings.SoundInputRate = AUDIO_SAMPLE_RATE;
-     Settings.DisableSoundEcho = true;
-     Settings.InterpolatedSound = false;
+    printf("SNES start: int=%u psram=%u rom=%u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)rg_storage_stat(app->romPath).size);
 
-    snes_diag_stage("display buffers");
     if (!S9xInitDisplay())
-        snes_diag_fail("Display init failed", NULL, RENDER_BYTES);
+        RG_PANIC("Display init failed!");
 
-    snes_diag_stage("memory init (ROM buffer)");
     if (!S9xInitMemory())
-        snes_diag_fail("Memory init failed", NULL, 0x80000 + 0x10200); // smallest ROM buffer tried
+        RG_PANIC("Memory init failed!");
 
-    snes_diag_stage("APU init");
     if (!S9xInitAPU())
-        snes_diag_fail("APU init failed", NULL, 0x10000);
+        RG_PANIC("APU init failed!");
 
-    snes_diag_stage("sound init");
     if (!S9xInitSound(0, 0))
-        snes_diag_fail("Sound init failed", NULL, 0);
+        RG_PANIC("Sound init failed!");
 
-    snes_diag_stage("graphics init");
     if (!S9xInitGFX())
-        snes_diag_fail("Graphics init failed", NULL, 0);
+        RG_PANIC("Graphics init failed!");
 
     const char *filename = app->romPath;
-    size_t rom_size = rg_storage_stat(filename).size;
-
-    /* Shrink the ROM buffer to what this file needs, leaving PSRAM for everything else */
-    bool zip = rg_extension_match(filename, "zip");
-    if (zip || rom_size <= 0x400000)
-    {
-        size_t room = (!zip && rom_size <= 0x200000) ? 0x200000 : 0x400000;
-        free(Memory.ROM);
-        Memory.ROM_AllocSize = room + 0x10200;
-        Memory.ROM = malloc(Memory.ROM_AllocSize);
-        if (!Memory.ROM)
-            snes_diag_fail("No memory: ROM buffer", filename, Memory.ROM_AllocSize);
-    }
-
-    snes_diag_stage("reading ROM");
 
     if (rg_extension_match(filename, "zip"))
     {
         if (!rg_storage_unzip_file(filename, NULL, (void **)&Memory.ROM, &Memory.ROM_AllocSize, RG_FILE_USER_BUFFER))
-            snes_diag_fail("Unzip failed (bytes = zip size)", app->romPath, rom_size);
+            RG_PANIC("ROM file unzipping failed!");
         filename = NULL;
     }
 
     if (!LoadROM(filename))
-        snes_diag_fail("ROM loading failed", app->romPath, rom_size);
-
-    snes_diag_stage("ROM loaded");
+        RG_PANIC("ROM loading failed!");
 
 #ifdef USE_BLARGG_APU
     S9xSetSamplesAvailableCallback(S9xAudioCallback);
@@ -520,29 +442,52 @@ void snes_main(void)
     }
 
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
-     app->frameskip = 2;
+    app->frameskip = 3;
 
-    snes_diag_stage("UART init");
-    uart_ctrl_init();
+#ifndef USE_BLARGG_APU
+    // S-DSP mixing on core 1 (snes9x apu.c, roadmap Phase 5): the frame's
+    // DSP register writes are replayed there while core 0 runs the next
+    // frame; audio one frame later. Same samples as inline (PC harness).
+    if (!S9xAudioOffload(true))
+        RG_LOGW("S-DSP stays on core 0 (no memory for the queues)\n");
+#endif
 
-    snes_diag_stage("starting tasks");
-    snes_dualcore_run(&emulation_loop);
-}
+    // Samples to mix and submit per emulated frame. AUDIO_BUFFER_LENGTH
+    // (rate/50+1) is only right for PAL: on a 60 fps ROM it hands the sink
+    // 20% more audio than real time, so the sink's pacing caps emulation at
+    // 50 fps and the APU underruns every frame (measured on the first
+    // article: 42-50 fps at 50-70% CPU, crackling audio). The buffer is
+    // allocated at the PAL size, which is the larger of the two.
+    int samplesPerFrame = AUDIO_SAMPLE_RATE / Memory.ROMFramesPerSecond;
+    if (samplesPerFrame > AUDIO_BUFFER_LENGTH)
+        samplesPerFrame = AUDIO_BUFFER_LENGTH;
+    RG_LOGI("ROM '%s': region=%d PAL=%d fps=%" PRId32 " -> %d samples/frame @ %d Hz, frameskip=%d\n",
+            Memory.ROMName, Memory.ROMRegion, Settings.PAL, Memory.ROMFramesPerSecond,
+            samplesPerFrame, AUDIO_SAMPLE_RATE, app->frameskip);
 
-static void emulation_loop(void *arg)
-{
     bool menuCancelled = false;
     bool menuPressed = false;
     int skipFrames = 0;
 
-    snes_diag_stage("starting APU/helper");
-    snes_dualcore_resume(); // first start
-    snes_diag_stage("first frame");
+#if SNES_PROF
+    // Per-second breakdown of where the loop's wall time goes (Phase 4 step
+    // 4.0, esp32-emu-turbo). Build with SNES_PROF=1 in the environment: it
+    // adds only these counters, not -finstrument-functions (which is what
+    // RG_ENABLE_PROFILING does, and which inflates every small function).
+    // First-article measurement (Super Mario World, 2026-09-12): a frame
+    // without rendering costs ~8.5 ms, a rendered frame ~40-50 ms — the PPU
+    // renderer, not the CPU/APU emulation, the audio or the display path.
+    int64_t prof_t0 = rg_system_timer();
+    int64_t prof_main_drawn = 0, prof_main_skip = 0, prof_disp = 0, prof_mix = 0, prof_audio = 0, prof_loop = 0;
+    int prof_n = 0, prof_drawn = 0;
+    char hud_text[192] = "";
+#endif
 
     while (1)
     {
-        uart_ctrl_poll(&uart_command);
-
+#if SNES_PROF
+        int64_t loopStart = rg_system_timer();
+#endif
         uint32_t joystick = rg_input_read_gamepad();
 
         if (menuPressed && !(joystick & RG_KEY_MENU))
@@ -550,17 +495,13 @@ static void emulation_loop(void *arg)
             if (!menuCancelled)
             {
                 rg_task_delay(50);
-                snes_dualcore_pause();
                 rg_gui_game_menu();
-                snes_dualcore_resume();
             }
             menuCancelled = false;
         }
         else if (joystick & RG_KEY_OPTION)
         {
-            snes_dualcore_pause();
             rg_gui_options_menu();
-            snes_dualcore_resume();
         }
 
         menuPressed = joystick & RG_KEY_MENU;
@@ -578,23 +519,118 @@ static void emulation_loop(void *arg)
         GFX.Screen = currentUpdate->data;
 
         S9xMainLoop();
-        snes_diag_frame();
+#if SNES_PROF
+        int64_t tMain = rg_system_timer();
+#endif
 
         if (drawFrame)
         {
             slowFrame = !rg_display_sync(false);
             rg_display_submit(currentUpdate, 0);
         }
+#if SNES_PROF
+        int64_t tDisp = rg_system_timer();
+#endif
 
-        size_t samples;
-        void *mixed = mix_audio(&samples);
+    #ifndef USE_BLARGG_APU
+        if (S9xAudioOffloaded())
+        {
+            // last frame's samples (mixed on core 1), then this frame's job
+            int16_t *mixed = S9xAudioFrame(samplesPerFrame, lowpass_filter, AUDIO_LOW_PASS_RANGE);
+            if (mixed)
+                memcpy(audioBuffer, mixed, samplesPerFrame * 4);
+            else
+                memset(audioBuffer, 0, samplesPerFrame * 4);
+        }
+        else if (apu_enabled && lowpass_filter)
+            S9xMixSamplesLowPass((void *)audioBuffer, samplesPerFrame << 1, AUDIO_LOW_PASS_RANGE);
+        else if (apu_enabled)
+            S9xMixSamples((void *)audioBuffer, samplesPerFrame << 1);
+    #endif
+#if SNES_PROF
+        int64_t tMix = rg_system_timer();
+#endif
 
         rg_system_tick(rg_system_timer() - startTime);
 
-        if (mixed && samples)
-            rg_audio_submit(mixed, samples);
+    #ifndef USE_BLARGG_APU
+        if (apu_enabled)
+            rg_audio_submit(audioBuffer, samplesPerFrame);
+    #endif
+#if SNES_PROF
+        int64_t tAudio = rg_system_timer();
 
-        if (skipFrames == 0)
+        if (drawFrame) { prof_main_drawn += tMain - startTime; prof_drawn++; }
+        else prof_main_skip += tMain - startTime;
+        prof_disp += tDisp - tMain; prof_mix += tMix - tDisp;
+        prof_audio += tAudio - tMix; prof_loop += tAudio - loopStart; prof_n++;
+        if (tAudio - prof_t0 >= 1000000)
+        {
+            int64_t wall = tAudio - prof_t0;
+            int skip = prof_n - prof_drawn, d = prof_drawn ? prof_drawn : 1;
+            // R = renderer cost per drawn frame = drawn-frame S9xMainLoop minus a non-drawn one
+            int main_drawn = (int)(prof_main_drawn / d);
+            int main_skip = skip ? (int)(prof_main_skip / skip) : 0;
+            int R = main_drawn - main_skip;
+            rg_stats_t st = rg_system_get_stats();
+            RG_LOGI("PROF n=%d drawn=%d wall=%dms fps=%.0f busy=%.0f%% | us/frame: main(drawn)=%d main(skip)=%d R=%d disp=%d mix=%d audio=%d loop=%d other=%d%%\n",
+                    prof_n, prof_drawn, (int)(wall / 1000), st.totalFPS, st.busyPercent,
+                    main_drawn, main_skip, R, (int)(prof_disp / prof_n),
+                    (int)(prof_mix / prof_n), (int)(prof_audio / prof_n), (int)(prof_loop / prof_n),
+                    (int)((wall - prof_loop) * 100 / wall));
+            snes_prof_t *sp = &snes_prof;
+            RG_LOGI("PROF/drawn-frame: strips=%.1f lines=%.0f sub=%.2f tiles=%.0f blank=%.0f conv=%.1f objsetup=%.2f | us: update=%d clear=%d sub=%d main=%d combine=%d obj=%d bg0=%d bg1=%d bg2=%d bg3=%d objsetup=%d | modes 0:%lu 1:%lu 2:%lu 3:%lu 4:%lu 5:%lu 6:%lu 7:%lu\n",
+                    (float)sp->strips / d, (float)sp->strip_lines / d, (float)sp->sub_passes / d,
+                    (float)sp->tiles / d, (float)sp->tiles_blank / d, (float)sp->tile_conv / d, (float)sp->obj_setup / d,
+                    (int)(sp->t_update / d), (int)(sp->t_clear / d), (int)(sp->t_sub / d), (int)(sp->t_main / d),
+                    (int)(sp->t_combine / d), (int)(sp->t_obj / d), (int)(sp->t_bg[0] / d), (int)(sp->t_bg[1] / d),
+                    (int)(sp->t_bg[2] / d), (int)(sp->t_bg[3] / d), (int)(sp->t_objsetup / d),
+                    sp->mode_hist[0], sp->mode_hist[1], sp->mode_hist[2], sp->mode_hist[3],
+                    sp->mode_hist[4], sp->mode_hist[5], sp->mode_hist[6], sp->mode_hist[7]);
+            RG_LOGI("PROF/layers: bg0 %.0f/%.0f/%.0f bg1 %.0f/%.0f/%.0f bg2 %.0f/%.0f/%.0f bg3 %.0f/%.0f/%.0f obj %.0f/%.0f/%.0f (tiles/clipped/lines per drawn frame) m7lines=%.0f m7us=%d m7var=%lu/%lu/%lu/%lu/%lu subempty_why=%lu m7runs=%.0f\n",
+                    (float)sp->l_tiles[0] / d, (float)sp->l_clipped[0] / d, (float)sp->l_lines[0] / d,
+                    (float)sp->l_tiles[1] / d, (float)sp->l_clipped[1] / d, (float)sp->l_lines[1] / d,
+                    (float)sp->l_tiles[2] / d, (float)sp->l_clipped[2] / d, (float)sp->l_lines[2] / d,
+                    (float)sp->l_tiles[3] / d, (float)sp->l_clipped[3] / d, (float)sp->l_lines[3] / d,
+                    (float)sp->l_tiles[4] / d, (float)sp->l_clipped[4] / d, (float)sp->l_lines[4] / d,
+                    (float)sp->m7_lines / d, (int)(sp->t_m7 / d),
+                    sp->m7_variant[0], sp->m7_variant[1], sp->m7_variant[2], sp->m7_variant[3], sp->m7_variant[4], sp->subempty_why, (float)sp->m7_runs / d);
+            {
+                char fl[200] = ""; int n = 0;
+                for (int i = 0; i < 0x40 && n < 180; i++)
+                    if (sp->flush_hist[i]) n += snprintf(fl + n, sizeof(fl) - n, " %02x:%.1f", 0x00 + i, (float)sp->flush_hist[i] / d);
+                RG_LOGI("PROF/flush (strips per drawn frame by register 0x21xx):%s\n", fl);
+                n = 0; fl[0] = 0;
+                for (int i = 0; i < 32 && n < 180; i++)
+                    if (sp->cg_hist[i]) n += snprintf(fl + n, sizeof(fl) - n, " %s%d:%.1f", i < 16 ? "e" : "g", i < 16 ? i : (i - 16) * 16, (float)sp->cg_hist[i] / d);
+                RG_LOGI("PROF/cgram (mid-strip palette changes per drawn frame by entry group):%s zero=%.1f\n", fl, (float)sp->cg_zero / d);
+            }
+            // On-screen HUD: 7 columns fit the 57 px letterbox bar left of the
+            // 366x320 game viewport, which the display task never rewrites.
+            // Drawn below, outside the timed sections, only when the display
+            // is idle (rg_gui_draw_text blocks until pending updates finish).
+            int mode = 0;
+            for (int i = 1; i < 8; ++i) if (sp->mode_hist[i] > sp->mode_hist[mode]) mode = i;
+            // Extra lines for the common Debug HUD (rg_system): renderer cost R,
+            // CPU-only frame N, strips, sub passes, tiles, conversions, OBJ/BG/clear ms, mode.
+            snprintf(hud_text, sizeof(hud_text),
+                     "R %5.1f\nN %5.1f\nSTR%4.1f\nSUB%4.1f\nTIL%4.0f\nCNV%4.0f\nOBJ%4.1f\nBG %4.1f\nCLR%4.1f\nM%d %3d%%",
+                     R / 1000.0f, main_skip / 1000.0f,
+                     (float)sp->strips / d, (float)sp->sub_passes / d, (float)sp->tiles / d, (float)sp->tile_conv / d,
+                     sp->t_obj / 1000.0f / d, (sp->t_bg[0] + sp->t_bg[1] + sp->t_bg[2] + sp->t_bg[3]) / 1000.0f / d,
+                     sp->t_clear / 1000.0f / d, mode, sp->strips ? (int)(sp->mode_hist[mode] * 100 / sp->strips) : 0);
+            rg_system_set_hud_text(hud_text);
+            memset(sp, 0, sizeof(*sp));
+            prof_t0 = tAudio; prof_main_drawn = prof_main_skip = prof_disp = prof_mix = prof_audio = prof_loop = 0;
+            prof_n = prof_drawn = 0;
+        }
+#endif
+
+        if (skipFrames > 0 && rg_frameskip_user >= 0)
+            skipFrames = RG_MAX(0, RG_MIN(skipFrames, rg_frameskip_user) - 1);
+        else if (skipFrames == 0 && rg_frameskip_user >= 0)
+            skipFrames = rg_frameskip_user;
+        else if (skipFrames == 0)
         {
             int elapsed = rg_system_timer() - startTime;
             if (app->frameskip > 0)
