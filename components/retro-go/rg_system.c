@@ -522,6 +522,13 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
             rg_system_switch_app("boot-menu", NULL, NULL, 0);
         rg_system_exit();
     }
+    else if (panicTrace.magicWord == RG_STRUCT_MAGIC)
+    {
+        // A crash resets into the boot menu, so by the time a Retro-Go app runs again the reset
+        // reason is no longer "panic". The trace is still in RTC memory if the menu left it alone.
+        RG_LOGW("Saving the log of an earlier crash...\n");
+        rg_system_save_trace(RG_STORAGE_ROOT "/crash.log", 1);
+    }
     memset(&panicTrace, 0, sizeof(panicTrace));
     panicTraceCleared = true;
 
@@ -981,6 +988,18 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
 
     if (update_boot_config(partition, name, args, flags))
         rg_system_restart();
+
+    // esp-idf refuses to boot an image that is damaged or bigger than its partition. A panic here
+    // would only land in the boot menu with nothing on screen, so say what happened instead.
+    if (app.initialized)
+    {
+        char message[160];
+        snprintf(message, sizeof(message), "Cannot start '%s'.\nImage damaged, missing or\nbigger than its partition.", partition);
+        RG_LOGE("%s", message);
+        rg_gui_alert("App not started", message);
+        update_boot_config(RG_APP_LAUNCHER, NULL, NULL, 0);
+        rg_system_restart();
+    }
 
     RG_PANIC("Failed to switch app!");
 }
