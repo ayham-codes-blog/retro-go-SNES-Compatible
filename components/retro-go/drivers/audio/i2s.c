@@ -23,8 +23,8 @@
 // We can safely assume that no application will submit more than 640 audio frames per call to
 // driver_submit (32000/50). Using a single large buffer risks blocking the call needlessly because
 // some apps submit more than once per cycle or there could be occasional jitter (early submission).
-#define DMA_BUFFER_COUNT 4
-#define DMA_BUFFER_LEN 180
+#define DMA_BUFFER_COUNT 6
+#define DMA_BUFFER_LEN 240 // 960-byte, word-aligned descriptors; 45 ms queue
 
 static struct {
     const char *last_error;
@@ -68,6 +68,7 @@ static bool driver_init(int device, int sample_rate)
             .bits_per_sample = 16,
             .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
             .communication_format = I2S_COMM_FORMAT_STAND_I2S,
+            .tx_desc_auto_clear = true, // silence, not a stale loop, on underrun
             .intr_alloc_flags = 0, // ESP_INTR_FLAG_LEVEL1
             .dma_buf_count = DMA_BUFFER_COUNT,
             .dma_buf_len = DMA_BUFFER_LEN,
