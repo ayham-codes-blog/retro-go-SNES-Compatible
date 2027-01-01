@@ -236,6 +236,10 @@ bool rg_system_save_trace(const char *filename, bool append);
 void rg_system_event(int event, void *data);
 int64_t rg_system_timer(void);
 rg_app_t *rg_system_get_app(void);
+#define RG_FRAMESKIP_MAX 5
+extern int rg_frameskip_user; // -1 = Auto
+void rg_system_set_debug_hud(bool enabled);
+bool rg_system_get_debug_hud(void);
 // rg_config_t rg_system_get_config(void);
 rg_stats_t rg_system_get_stats(void);
 

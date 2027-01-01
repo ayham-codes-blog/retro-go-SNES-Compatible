@@ -86,6 +86,7 @@ static RTC_NOINIT_ATTR panic_trace_t panicTrace;
 // static RTC_NOINIT_ATTR boot_config_t bootConfig;
 static RTC_NOINIT_ATTR time_t rtcValue;
 static bool panicTraceCleared = false;
+static bool hud_enabled;
 static bool exitCalled = false;
 static int overclockLevel, overclockMhz;
 static uint32_t indicators;
@@ -556,6 +557,7 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
         boot_menu_on_next_reset();
 
     rg_task_create("rg_sysmon", &system_monitor_task, NULL, 3 * 1024, RG_TASK_PRIORITY_5, -1);
+    hud_enabled = rg_settings_get_number(NS_GLOBAL, "DebugHud", 0);
     app.initialized = true;
 
     update_memory_statistics();
@@ -857,11 +859,45 @@ int rg_system_get_tick_rate(void)
     return app.tickRate;
 }
 
+int rg_frameskip_user = -1;
+static int64_t hud_next;
+
+void rg_system_set_debug_hud(bool enabled)
+{
+    hud_enabled = enabled;
+    hud_next = 0;
+    rg_settings_set_number(NS_GLOBAL, "DebugHud", enabled);
+    if (!enabled)
+    {
+        rg_display_set_hud(NULL);
+        rg_display_force_redraw();
+    }
+}
+
+bool rg_system_get_debug_hud(void)
+{
+    return hud_enabled;
+}
+
+static void draw_debug_hud(void)
+{
+    // The display task composites the glyphs into the outgoing lines: no box, no flicker
+    if (rg_system_timer() < hud_next)
+        return;
+    hud_next = rg_system_timer() + 1000000;
+    char text[64];
+    snprintf(text, sizeof(text), "FPS %d\nMEM %d", (int)(statistics.totalFPS + .5f),
+             statistics.freeMemoryInt / 1024);
+    rg_display_set_hud(text);
+}
+
 void rg_system_tick(int busyTime)
 {
     statistics.lastTick = rg_system_timer();
     statistics.busyTime += busyTime;
     statistics.ticks++;
+    if (hud_enabled)
+        draw_debug_hud();
     // WDT_RELOAD(WDT_TIMEOUT);
 }
 
@@ -1134,11 +1170,11 @@ int rg_system_get_log_level(void)
 
 void rg_system_set_app_speed(float speed)
 {
-    float newSpeed = RG_MIN(2.5f, RG_MAX(0.5f, speed));
+    float newSpeed = RG_MIN(2.5f, RG_MAX(0.1f, speed));
     if (newSpeed == app.speed)
         return;
     // FIXME: We need to store the actual default frameskip so we can return to it...
-    app.frameskip = (newSpeed - 0.5f) * 3;
+    app.frameskip = RG_MAX(0, (int)((newSpeed - 0.5f) * 3));
     app.frameTime = 1000000.f / (app.tickRate * newSpeed);
     app.speed = newSpeed;
     // There's a bug in esp-idf v4.4.8 where many frequencies play at the wrong speed.

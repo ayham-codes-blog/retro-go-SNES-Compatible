@@ -662,3 +662,18 @@ bool rg_storage_unzip_file(const char *zip_path, const char *filter, void **data
     return false;
 }
 #endif
+
+size_t rg_storage_fread(void *buffer, size_t length, FILE *fp)
+{
+    // 64 KB chunks, so a large ROM never becomes one huge SD transaction
+    size_t done = 0;
+    while (done < length)
+    {
+        size_t chunk = RG_MIN(length - done, 0x10000);
+        size_t got = fread((uint8_t *)buffer + done, 1, chunk, fp);
+        done += got;
+        if (got != chunk)
+            break;
+    }
+    return done;
+}
