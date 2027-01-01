@@ -45,42 +45,48 @@ jobs:
             git push || echo "Could not push (check Settings > Actions > Workflow permissions). Build continues."
           fi
 
-      - name: Build IMG
+      - name: Build apps
         shell: bash
         run: |
           set -o pipefail
           . /opt/esp/idf/export.sh
-          python3 rg_tool.py build-img --target esp32-s3-devkit 2>&1 | tee build.log
+          python3 rg_tool.py build launcher retro-core prboom-go gwenesis fmsx --target esp32-s3-devkit 2>&1 | tee build.log
 
       # Compares every app with the slot size in your flashed partition table
       - name: Slot check
         if: always()
         shell: bash
         run: |
+          fail=0
           check() {
             f="$1/build/$1.bin"; slot=$2
             if [ -f "$f" ]; then
               sz=$(stat -c%s "$f")
               printf "%-12s bin=%8d slot=%8d free=%8d  %s\n" "$1" "$sz" "$slot" "$((slot - sz))" \
                 "$([ $sz -le $slot ] && echo OK || echo OVERFLOW)"
+              if [ "$sz" -gt "$slot" ]; then
+                echo "::error::$1.bin does not fit its partition - do NOT flash it"
+                fail=1
+              fi
             else
-              echo "$1: no bin built"
+              echo "::error::$1: no bin built"
+              fail=1
             fi
           }
           echo "== fit in your CURRENT flashed slots =="
           check launcher   1179648
-          check retro-core 1048576
+          check retro-core 1114112
           check prboom-go   917504
-          check gwenesis   1048576
+          check gwenesis   1114112
           check fmsx        720896
           echo "== USB keyboard code =="
           grep -c "usb_host" build.log || true
+          exit $fail
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: retro-go-esp32s3-snes
           path: |
-            *.img
             */build/*.bin
             build.log
