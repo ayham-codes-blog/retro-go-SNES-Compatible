@@ -1,5 +1,15 @@
 cmake_minimum_required(VERSION 3.5)
 set(COMPONENTS "main retro-go gwenesis")
 set(RG_ENABLE_NETWORKING 0)
+# Cache and tick settings (sdkconfig.gwenesis) on top of the target's sdkconfig
+if(NOT DEFINED SDKCONFIG_DEFAULTS)
+    if(DEFINED ENV{SDKCONFIG_DEFAULTS})
+        set(SDKCONFIG_DEFAULTS "$ENV{SDKCONFIG_DEFAULTS}")
+    else()
+        set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/../components/retro-go/targets/esp32-s3-devkit/sdkconfig")
+    endif()
+endif()
+list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.gwenesis")
+
 include(../base.cmake)
 project(gwenesis)
