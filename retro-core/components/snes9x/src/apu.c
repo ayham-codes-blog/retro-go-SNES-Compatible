@@ -546,7 +546,7 @@ static bool mix_task_create(void)
    if (!mix_task)
    {
       mix_done = xSemaphoreCreateBinary();
-      if (!mix_done || xTaskCreatePinnedToCore(mix_task_main, "snes_dsp", 4096, NULL, 5, &mix_task, 1) != pdPASS)
+      if (!mix_done || xTaskCreatePinnedToCore(mix_task_main, "snes_dsp", 4096, NULL, 7 /* above display (6) */, &mix_task, 1) != pdPASS)
          return false;
    }
    return true;
