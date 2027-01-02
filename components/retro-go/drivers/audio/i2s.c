@@ -26,6 +26,24 @@
 #define DMA_BUFFER_COUNT 6
 #define DMA_BUFFER_LEN 240 // 960-byte, word-aligned descriptors; 45 ms queue
 
+#if CONFIG_IDF_TARGET_ESP32S3
+// MAX98357A only accepts 8/16/32/44.1/48/88.2/96 kHz. Emulators use 22050 (Doom), 26633 (Genesis)
+// and anything at all with the speed setting, so the I2S clock stays at 32 kHz and we resample.
+#define RESAMPLE_RATE 32000
+static struct {
+    uint32_t step, pos;     // 16.16 position, 0 = "last", 1.0 = first frame of the new block
+    rg_audio_frame_t last;
+} resampler;
+#endif
+
+static void set_source_rate(int sampleRate)
+{
+#ifdef RESAMPLE_RATE
+    resampler.step = ((uint64_t)RG_MAX(sampleRate, 1000) << 16) / RESAMPLE_RATE;
+    resampler.pos = 0;
+#endif
+}
+
 static struct {
     const char *last_error;
     int device;
@@ -37,6 +55,10 @@ static bool driver_init(int device, int sample_rate)
 {
     state.last_error = NULL;
     state.device = device;
+    set_source_rate(sample_rate);
+#ifdef RESAMPLE_RATE
+    sample_rate = RESAMPLE_RATE;
+#endif
 
     if (state.device == 0)
     {
@@ -102,8 +124,12 @@ static bool driver_init(int device, int sample_rate)
 
 static bool driver_set_sample_rates(int sampleRate)
 {
-    // The clock divider cannot go much below this (reached at low speed settings)
-    return i2s_set_sample_rates(I2S_NUM_0, RG_MAX(sampleRate, 2500)) == ESP_OK;
+#ifdef RESAMPLE_RATE
+    set_source_rate(sampleRate);
+    return true;
+#else
+    return i2s_set_sample_rates(I2S_NUM_0, sampleRate) == ESP_OK;
+#endif
 }
 
 static bool driver_deinit(void)
@@ -136,10 +162,23 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
     rg_audio_frame_t buffer[DMA_BUFFER_LEN];
     size_t pos = 0;
 
+#ifdef RESAMPLE_RATE
+    if (!count)
+        return true;
+    for (; (resampler.pos >> 16) < count; resampler.pos += resampler.step)
+    {
+        size_t i = resampler.pos >> 16;
+        int frac = (resampler.pos & 0xFFFF) >> 1; // 15 bits, so the product fits in 32
+        rg_audio_frame_t a = i ? frames[i - 1] : resampler.last;
+        rg_audio_frame_t b = frames[i];
+        int left = (a.left + (((b.left - a.left) * frac) >> 15)) * volume;
+        int right = (a.right + (((b.right - a.right) * frac) >> 15)) * volume;
+#else
     for (size_t i = 0; i < count; ++i)
     {
         int left = frames[i].left * volume;
         int right = frames[i].right * volume;
+#endif
 
         if (use_internal_dac)
         {
@@ -178,13 +217,23 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
         buffer[pos].left = left;
         buffer[pos].right = right;
 
-        if (i == count - 1 || ++pos == RG_COUNT(buffer))
+        if (++pos == RG_COUNT(buffer))
         {
             size_t written;
             if (i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)
                 RG_LOGW("I2S Submission error! Written: %d/%d\n", written, pos * 4);
             pos = 0;
         }
+    }
+#ifdef RESAMPLE_RATE
+    resampler.pos -= count << 16;
+    resampler.last = frames[count - 1];
+#endif
+    if (pos)
+    {
+        size_t written;
+        if (i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)
+            RG_LOGW("I2S Submission error! Written: %d/%d\n", written, pos * 4);
     }
     return true;
 }
