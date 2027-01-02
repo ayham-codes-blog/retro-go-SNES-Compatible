@@ -83,10 +83,32 @@ jobs:
           grep -c "usb_host" build.log || true
           exit $fail
 
+      # launcher..fmsx sit back to back from 0x010000 to 0x4E0000, so they ship as one file
+      - name: Bundle for 0x010000
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          parts = [("launcher", 0x120000), ("retro-core", 0x110000), ("prboom-go", 0x0E0000),
+                   ("gwenesis", 0x110000), ("fmsx", 0x0B0000)]
+          bundle = bytearray()
+          for name, size in parts:
+              data = open(f"{name}/build/{name}.bin", "rb").read()
+              assert data[:1] == b"\xe9", f"{name}.bin is not an ESP32 app image"
+              assert len(data) <= size, f"{name}.bin is {len(data) - size} bytes too big"
+              print(f"{name:12} at 0x{0x10000 + len(bundle):06X}  {len(data):8} of {size:8}  free {size - len(data)}")
+              bundle += data + b"\xff" * (size - len(data))
+          assert len(bundle) == 0x4D0000, f"bundle is {len(bundle)} bytes"
+          open("retrogo_bundle_0x010000.bin", "wb").write(bundle)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retrogo_bundle_0x010000
+          path: retrogo_bundle_0x010000.bin
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: retro-go-esp32s3-snes
-          path: |
-            */build/*.bin
-            build.log
+          name: build-log
+          path: build.log
