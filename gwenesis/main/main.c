@@ -283,6 +283,8 @@ void app_main(void)
 
     int skipFrames = 0;
 
+    ym2612_worker_start(); /* FM synthesis on core 1 (components/gwenesis/src/sound/ym2612.c) */
+
     RG_LOGI("emulation loop\n");
     while (true)
     {
@@ -324,8 +326,7 @@ void app_main(void)
         system_clock = 0;
         zclk = z80_enabled ? 0 : 0x1000000;
 
-        ym2612_clock = yfm_enabled ? 0 : 0x1000000;
-        ym2612_index = 0;
+        /* ym2612_clock / ym2612_index belong to the core-1 worker now */
 
         sn76489_clock = sn76489_enabled ? 0 : 0x1000000;
         sn76489_index = 0;
@@ -392,9 +393,10 @@ void app_main(void)
         * synchronize YM2612 and SN76489 to system_clock
         * it completes the missing audio sample for accurate audio mode
         */
+        int16_t *ym_frame = NULL;
         if (GWENESIS_AUDIO_ACCURATE == 1) {
             gwenesis_SN76489_run(system_clock);
-            ym2612_run(system_clock);
+            ym_frame = ym2612_frame_end(system_clock, yfm_enabled); /* previous frame's audio */
         }
 
         // reset m68k cycles to the begin of next frame cycle
@@ -414,7 +416,7 @@ void app_main(void)
 
         if (yfm_enabled || z80_enabled) {
             // TODO: Mix in gwenesis_sn76489_buffer
-            rg_audio_submit((void *)gwenesis_ym2612_buffer, AUDIO_BUFFER_LENGTH >> 1);
+            rg_audio_submit((void *)(ym_frame ? ym_frame : gwenesis_ym2612_buffer), AUDIO_BUFFER_LENGTH >> 1);
         }
 
         if (skipFrames == 0)
